@@ -1,7 +1,12 @@
-﻿import json, random
+﻿import json, os, random, sys
+
+def resource_path(rel):
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, rel)
+
 class GameEngine:
     def __init__(self):
-        raw = json.load(open("data_2026_2027.json", encoding="utf-8"))
+        raw = json.load(open(resource_path("data_2026_2027.json"), encoding="utf-8"))
         self.teams, self.market, self.week, self.tactic, self.logs = raw["teams"], raw["market"], 1, "4-2-3-1", ["Hazir!"]
         self.standings, self.fixtures, self.user_team_id = {}, [], None
     def select_team(self, tid):
