@@ -2,19 +2,21 @@
 from tkinter import messagebox
 from typing import Optional
 from .app_controller import FM27GameController
+from .roadmap_system import RoadmapSystem
 from .theme import DARK_THEME
 from .training_engine import TRAINING_FOCUSES
 
 
 class SectionPanelRenderer:
-    """FM27MainWindow icindeki panel alanini aktif modullerle doldurur."""
+    """FM27MainWindow icindeki panel alanini aktif moduller ve yol haritasi islemleriyle doldurur."""
 
-    def __init__(self, parent: tk.Frame, controller: FM27GameController, on_state_change=None):
+    def __init__(self, parent: tk.Frame, controller: FM27GameController, on_state_change=None, on_navigate=None):
         self.parent = parent
         self.controller = controller
+        self.roadmap = RoadmapSystem(controller)
         self.on_state_change = on_state_change
+        self.on_navigate = on_navigate
         self.canvas: Optional[tk.Canvas] = None
-        self.status_var = tk.StringVar(value="")
 
     def _clear(self) -> None:
         for child in self.parent.winfo_children():
@@ -24,6 +26,12 @@ class SectionPanelRenderer:
     def _notify(self) -> None:
         if callable(self.on_state_change):
             self.on_state_change()
+
+    def _go(self, section_key: str) -> None:
+        if callable(self.on_navigate):
+            self.on_navigate(section_key)
+        else:
+            self.render(section_key)
 
     def render(self, section_key: str) -> None:
         self._clear()
@@ -38,8 +46,7 @@ class SectionPanelRenderer:
             "news": self._render_news,
             "saves": self._render_saves,
         }
-        handler = handlers.get(section_key, self._render_overview)
-        handler()
+        handlers.get(section_key, self._render_overview)()
 
     def _make_button(self, parent: tk.Widget, text: str, command, accent: str = "accent_primary") -> tk.Button:
         return tk.Button(
@@ -51,7 +58,7 @@ class SectionPanelRenderer:
             activeforeground=DARK_THEME["bg_main"],
             relief=tk.FLAT,
             font=("Segoe UI", 9, "bold"),
-            padx=12,
+            padx=11,
             pady=6,
             cursor="hand2",
             command=command,
@@ -59,29 +66,32 @@ class SectionPanelRenderer:
 
     def _render_overview(self) -> None:
         club = self.controller.user_club
+        audit = self.roadmap.audit_repo_and_data(".")
         row = self.controller.league.standings.get(club.id)
         pos_str = f"{row.points} P ({row.won}G {row.drawn}B {row.lost}M)" if row else "0 P"
         summary = (
             f"Kulup: {club.name}  |  Bakiye: EUR {club.balance:,}  |  Transfer Butcesi: EUR {club.transfer_budget:,}\n"
             f"Yonetim Kredisi: %{club.board_confidence}  |  Taraftar Memnuniyeti: %{club.fan_satisfaction}\n"
-            f"Lig Durumu: {pos_str}  |  Hafta: {self.controller.current_week}  |  Siradaki Rakip: {self.controller.next_fixture_opponent().name}"
+            f"Lig Durumu: {pos_str}  |  Sezon: {self.controller.season}  |  Hafta: {self.controller.current_week}  |  Rakip: {self.controller.next_fixture_opponent().name}\n"
+            f"Veri Durumu: {audit['club_count']} Kulup, {audit['player_count']} Oyuncu, {audit['free_agent_count']} Serbest Oyuncu"
         )
         tk.Label(
             self.parent,
             text=summary,
             bg=DARK_THEME["bg_card"],
             fg=DARK_THEME["text_primary"],
-            font=("Segoe UI", 11),
+            font=("Segoe UI", 10),
             justify=tk.LEFT,
             anchor="nw",
             padx=16,
-            pady=14,
+            pady=12,
         ).pack(fill=tk.X)
 
         bar = tk.Frame(self.parent, bg=DARK_THEME["bg_card"])
-        bar.pack(fill=tk.X, padx=16, pady=(0, 12))
+        bar.pack(fill=tk.X, padx=16, pady=(0, 10))
         self._make_button(bar, "Haftayi Simule Et", lambda: (self.controller.simulate_full_week(), self._notify(), self.render("overview"))).pack(side=tk.LEFT, padx=(0, 8))
-        self._make_button(bar, "2D Mac Merkezine Git", lambda: self._notify() or None, "accent_secondary").pack(side=tk.LEFT)
+        self._make_button(bar, "2D Mac Merkezine Git", lambda: self._go("match"), "accent_secondary").pack(side=tk.LEFT, padx=(0, 8))
+        self._make_button(bar, "Yeni Sezona Gec", lambda: (self.roadmap.advance_new_season(), self._notify(), self.render("overview")), "accent_warning").pack(side=tk.LEFT)
 
         recent = "\n".join(f"- [{n.category.upper()}] {n.headline}" for n in self.controller.media.feed[:6]) or "Henuz yeni haber yok."
         tk.Label(
@@ -99,13 +109,22 @@ class SectionPanelRenderer:
     def _render_squad(self) -> None:
         mgr = self.controller.squad_manager
         top = tk.Frame(self.parent, bg=DARK_THEME["bg_card"])
-        top.pack(fill=tk.X, padx=16, pady=12)
+        top.pack(fill=tk.X, padx=16, pady=10)
         self._make_button(top, "En Iyi 11'i Sec", lambda: (mgr.auto_pick_xi(self.controller.tactics.settings.get("formation", "4-2-3-1")), self.render("squad"))).pack(side=tk.LEFT, padx=(0, 8))
-        self._make_button(top, "Kondisyon Yenile (+5)", lambda: (mgr.advance_recovery(days=1, condition_delta=5), self.render("squad")), "accent_secondary").pack(side=tk.LEFT)
+        self._make_button(top, "Kondisyon Yenile (+5)", lambda: (mgr.advance_recovery(days=1, condition_delta=5), self.render("squad")), "accent_secondary").pack(side=tk.LEFT, padx=(0, 8))
+
+        def quick_sub() -> None:
+            if mgr.starting_xi and mgr.bench:
+                out_p = mgr.starting_xi[-1]
+                in_p = next((b for b in mgr.bench if mgr.is_available(b.id)), mgr.bench[0])
+                mgr.substitute_player(out_p.id, in_p.id)
+                self.render("squad")
+
+        self._make_button(top, "Hizli Degisiklik (Son 11 <-> Yedek)", quick_sub, "accent_warning").pack(side=tk.LEFT)
 
         lines = ["--- İLK 11 ---"]
         for idx, p in enumerate(mgr.starting_xi, start=1):
-            lines.append(f"{idx:02d}. {p.name} ({p.position}) | OVR {p.ovr} | Kondisyon %{mgr.get_condition(p.id)} | Moral %{p.morale}")
+            lines.append(f"{idx:02d}. {p.name} ({p.position}) | OVR {p.ovr} | Kond %{mgr.get_condition(p.id)} | Sozl {p.contract_years}y | EUR {p.market_value:,}")
         lines.append("\n--- YEDEKLER ---")
         for p in mgr.bench[:10]:
             durum = "Musait" if mgr.is_available(p.id) else f"Sakat ({mgr.injury_days.get(p.id, 0)}g)"
@@ -116,7 +135,7 @@ class SectionPanelRenderer:
             text="\n".join(lines),
             bg=DARK_THEME["bg_card_alt"],
             fg=DARK_THEME["text_primary"],
-            font=("Consolas", 10),
+            font=("Consolas", 9),
             justify=tk.LEFT,
             anchor="nw",
             padx=16,
@@ -126,7 +145,7 @@ class SectionPanelRenderer:
     def _render_tactics(self) -> None:
         tactics = self.controller.tactics
         row = tk.Frame(self.parent, bg=DARK_THEME["bg_card"])
-        row.pack(fill=tk.X, padx=16, pady=12)
+        row.pack(fill=tk.X, padx=16, pady=10)
 
         for form in ["4-3-3", "4-2-3-1", "4-4-2", "3-5-2", "3-4-3"]:
             self._make_button(
@@ -180,10 +199,12 @@ class SectionPanelRenderer:
                 if st.on_pitch:
                     px, py = int(st.x * (w - 30)) + 15, int(st.y * (h - 30)) + 15
                     self.canvas.create_oval(px - 7, py - 7, px + 7, py + 7, fill="#10b981", outline="#ffffff")
+                    self.canvas.create_text(px, py - 11, text=st.player_name.split()[-1][:8], fill="#d1fae5", font=("Segoe UI", 7))
             for st in engine.away_states:
                 if st.on_pitch:
                     px, py = int(st.x * (w - 30)) + 15, int(st.y * (h - 30)) + 15
                     self.canvas.create_oval(px - 7, py - 7, px + 7, py + 7, fill="#ef4444", outline="#ffffff")
+                    self.canvas.create_text(px, py + 12, text=st.player_name.split()[-1][:8], fill="#fee2e2", font=("Segoe UI", 7))
             bx = int(engine.ball_pos[0] * (w - 30)) + 15
             by = int(engine.ball_pos[1] * (h - 30)) + 15
             self.canvas.create_oval(bx - 5, by - 5, bx + 5, by + 5, fill="#f59e0b", outline="#000000")
@@ -195,22 +216,23 @@ class SectionPanelRenderer:
         score = f"{rep.home_goals} - {rep.away_goals}" if rep else "0 - 0"
 
         hdr = tk.Frame(self.parent, bg=DARK_THEME["bg_card"])
-        hdr.pack(fill=tk.X, padx=16, pady=(10, 6))
+        hdr.pack(fill=tk.X, padx=16, pady=(10, 4))
         tk.Label(
             hdr,
             text=f"Dakika: {minute}'   |   Skor: {score}",
             bg=DARK_THEME["bg_card"],
             fg=DARK_THEME["accent_primary"],
-            font=("Segoe UI", 12, "bold"),
-        ).pack(side=tk.LEFT, padx=(0, 14))
-        self._make_button(hdr, "+15 Dakika İlerle", lambda: (ctrl.start_or_step_match(15), self._notify(), self.render("match"))).pack(side=tk.LEFT, padx=(0, 6))
-        self._make_button(hdr, "Maci Bitir (90')", lambda: (ctrl.simulate_full_week(), self._notify(), self.render("match")), "accent_secondary").pack(side=tk.LEFT)
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side=tk.LEFT, padx=(0, 10))
+        self._make_button(hdr, "+15 Dakika", lambda: (ctrl.start_or_step_match(15), self._notify(), self.render("match"))).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_button(hdr, "Hucumcu Müdahale", lambda: (self.roadmap.apply_live_match_intervention(mentality="Hucumcu", pressing="Yuksek Pres"), self.render("match")), "accent_warning").pack(side=tk.LEFT, padx=(0, 6))
+        self._make_button(hdr, "Maci Bitir", lambda: (ctrl.simulate_full_week(), self._notify(), self.render("match")), "accent_secondary").pack(side=tk.LEFT)
 
-        self.canvas = tk.Canvas(self.parent, bg="#0f291e", width=560, height=230, highlightthickness=1, highlightbackground=DARK_THEME["border"])
+        self.canvas = tk.Canvas(self.parent, bg="#0f291e", width=560, height=225, highlightthickness=1, highlightbackground=DARK_THEME["border"])
         self.canvas.pack(padx=16, pady=6)
         self._draw_pitch_2d()
 
-        ev_lines = [ev.description for ev in (rep.events[-8:] if rep and rep.events else [])] or ["Mac baslatmak icin '+15 Dakika İlerle' veya 'Maci Bitir' tusuna bas."]
+        ev_lines = [ev.description for ev in (rep.events[-7:] if rep and rep.events else [])] or ["Mac baslatmak icin '+15 Dakika' veya 'Maci Bitir' tusuna bas."]
         tk.Label(
             self.parent,
             text="\n".join(ev_lines),
@@ -243,6 +265,23 @@ class SectionPanelRenderer:
     def _render_transfers(self) -> None:
         te = self.controller.transfer_engine
         candidates = te.search_players(min_ovr=70)[:8]
+
+        def buy_top_candidate() -> None:
+            for item in candidates:
+                p = item["player"]
+                if item["club_id"] != self.controller.user_club.id:
+                    fee = min(p.market_value, max(250_000, int(self.controller.user_club.transfer_budget * 0.4)))
+                    ok, msg = self.roadmap.scout_and_bid(p.id, offered_fee=fee, offered_wage=p.wage, contract_years=3)
+                    messagebox.showinfo("Transfer Pazarligi", msg)
+                    self._notify()
+                    self.render("transfers")
+                    return
+            messagebox.showinfo("Transfer Pazarligi", "Uygun aday bulunamadi.")
+
+        bar = tk.Frame(self.parent, bg=DARK_THEME["bg_card"])
+        bar.pack(fill=tk.X, padx=16, pady=(10, 4))
+        self._make_button(bar, "İlk Uygun Adayi Scout Et ve Teklif Ver", buy_top_candidate).pack(side=tk.LEFT)
+
         lines = [f"Transfer Butcesi: EUR {self.controller.user_club.transfer_budget:,}  |  Donem: {'ACIK' if te.transfer_window_open else 'KAPALI'}", ""]
         for item in candidates:
             p = item["player"]
@@ -260,8 +299,8 @@ class SectionPanelRenderer:
             justify=tk.LEFT,
             anchor="nw",
             padx=16,
-            pady=14,
-        ).pack(fill=tk.BOTH, expand=True, padx=16, pady=16)
+            pady=12,
+        ).pack(fill=tk.BOTH, expand=True, padx=16, pady=(4, 14))
 
     def _render_training(self) -> None:
         tr = self.controller.training
@@ -311,7 +350,7 @@ class SectionPanelRenderer:
         bar.pack(fill=tk.X, padx=16, pady=12)
 
         def do_save() -> None:
-            self.controller.save_slot("kariyer_slot_1")
+            self.roadmap.save_all_state("kariyer_slot_1")
             messagebox.showinfo("Kayit", "Oyun 'kariyer_slot_1' slotuna kaydedildi.")
             self.render("saves")
 
@@ -324,16 +363,24 @@ class SectionPanelRenderer:
             self._notify()
             self.render("saves")
 
+        def copy_exe_cmd() -> None:
+            cmd = self.roadmap.pyinstaller_build_command()
+            self.parent.clipboard_clear()
+            self.parent.clipboard_append(cmd)
+            messagebox.showinfo("PyInstaller EXE", f"Komut panoya kopyalandi:\n{cmd}")
+
         self._make_button(bar, "Kaydet (kariyer_slot_1)", do_save).pack(side=tk.LEFT, padx=(0, 8))
-        self._make_button(bar, "İlk Kaydi Yukle", do_load, "accent_secondary").pack(side=tk.LEFT)
+        self._make_button(bar, "İlk Kaydi Yukle", do_load, "accent_secondary").pack(side=tk.LEFT, padx=(0, 8))
+        self._make_button(bar, "EXE Komutunu Kopyala", copy_exe_cmd, "accent_warning").pack(side=tk.LEFT)
 
         lines = [f"- {s['slot']} | Sezon: {s['season']} | Hafta: {s['week']} | {s['saved_at']}" for s in saves] or ["Kayitli slot yok."]
+        lines.append("\nPyInstaller EXE Komutu:\n" + self.roadmap.pyinstaller_build_command())
         tk.Label(
             self.parent,
             text="Mevcut Kayitlar:\n" + "\n".join(lines),
             bg=DARK_THEME["bg_card_alt"],
             fg=DARK_THEME["text_primary"],
-            font=("Consolas", 10),
+            font=("Consolas", 9),
             justify=tk.LEFT,
             anchor="nw",
             padx=16,

@@ -22,6 +22,7 @@ def create_app(json_path=None, save_dir=None):
             controller.season,
             controller.current_week,
         ),
+        on_navigate=lambda key: window.select_section(key),
     )
 
     def handle_section_change(section_key: str) -> None:
