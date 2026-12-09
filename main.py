@@ -1,13 +1,42 @@
 ﻿import tkinter as tk
-from tkinter import ttk
-from game_engine import GameEngine
-class App:
-    def __init__(self, r):
-        self.r, self.e = r, GameEngine(); r.title("Futbol Menejer 27"); r.geometry("700x450")
-        for t in self.e.teams: tk.Button(r, text=t["name"], command=lambda i=t["id"]: self.go(i)).pack(side="left", padx=6, pady=10)
-        self.lb = tk.Listbox(r, width=90, height=18); self.lb.pack()
-    def go(self, i):
-        self.e.select_team(i); self.e.simulate_week(); self.lb.delete(0,"end")
-        for x in self.e.logs: self.lb.insert("end", x)
+from fm27.app_controller import FM27GameController
+from fm27.panels import SectionPanelRenderer
+from fm27.ui_shell import FM27MainWindow
+
+
+def create_app(json_path=None, save_dir=None):
+    root = tk.Tk()
+    controller = FM27GameController(json_path=json_path, save_dir=save_dir)
+    window = FM27MainWindow(
+        root,
+        club_name=controller.user_club.name,
+        season=controller.season,
+        week=controller.current_week,
+    )
+    window.panel_info.pack_forget()
+    renderer = SectionPanelRenderer(
+        parent=window.panel_body,
+        controller=controller,
+        on_state_change=lambda: window.update_header(
+            controller.user_club.name,
+            controller.season,
+            controller.current_week,
+        ),
+    )
+
+    def handle_section_change(section_key: str) -> None:
+        renderer.render(section_key)
+        window.update_header(controller.user_club.name, controller.season, controller.current_week)
+
+    window.on_section_change = handle_section_change
+    handle_section_change(window.active_key)
+    return root, controller, window
+
+
+def main() -> None:
+    root, _, _ = create_app()
+    root.mainloop()
+
+
 if __name__ == "__main__":
-    root = tk.Tk(); App(root); root.mainloop()
+    main()
